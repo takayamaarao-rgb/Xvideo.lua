@@ -1,218 +1,275 @@
 -- サービス取得
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 -- ===== 設定 =====
-local TOY_FOLDER_SUFFIX = "SpawnedInToys"      -- フォルダ名の末尾（例: UehdhdhhhaahxbSpawnedInToys）
-local TARGET_NAME = "NinjaKunai"               -- 探すオブジェクト名
-local UPDATE_INTERVAL = 0.1                   -- テレポート間隔（秒）
-local TP_OFFSET = Vector3.new(0, 3, 0)         -- テレポート時の高さオフセット
+local TOY_FOLDER_SUFFIX = "SpawnedInToys"
+local TARGET_NAME = "NinjaKunai"
 
 -- ===== 状態 =====
 local enabled = false
-local teleportLoopConnection = nil
+local currentOwner = nil  -- 現在のNinja所有者
 
--- ===== 再帰的にNinjaKunaiを探す =====
-local function findNinjaKunaiRecursive(parent)
-    -- 直接の子をチェック
-    for _, child in ipairs(parent:GetChildren()) do
-        if child.Name == TARGET_NAME then
-            return child
+-- ===== 自分のNinjaKunaiを見つける =====
+local function findMyNinja(player)
+    local playerName = player.Name
+    
+    for _, obj in ipairs(workspace:GetChildren()) do
+        -- 自分の"SpawnedInToys"フォルダを探す
+        if obj.Name == playerName .. TOY_FOLDER_SUFFIX then
+            local toyNumber = obj:FindFirstChild("ToyNumber")
+            if toyNumber then
+                -- 再帰的にNinjaKunaiを探す
+                local function searchRecursive(parent)
+                    for _, child in ipairs(parent:GetChildren()) do
+                        if child.Name == TARGET_NAME then
+                            return child
+                        end
+                        local found = searchRecursive(child)
+                        if found then return found end
+                    end
+                    return nil
+                end
+                return searchRecursive(toyNumber)
+            end
         end
-    end
-    -- 再帰的に子の子をチェック
-    for _, child in ipairs(parent:GetChildren()) do
-        local found = findNinjaKunaiRecursive(child)
-        if found then return found end
     end
     return nil
 end
 
--- ===== すべてのNinjaKunaiとその所有者を取得 =====
-local function getAllNinjaKunais()
-    local results = {}
+-- ===== ターゲットプレイヤーの前にTP =====
+local function teleportToPlayer(ninja, targetPlayer)
+    if not ninja or not targetPlayer then return end
     
-    for _, obj in ipairs(workspace:GetChildren()) do
-        -- "～SpawnedInToys" という名前のオブジェクトを探す
-        if obj:IsA("Folder") or obj:IsA("Model") then
-            if obj.Name:match(TOY_FOLDER_SUFFIX .. "$") then
-                -- 所有者名を抽出（SpawnedInToysの前の部分）
-                local ownerName = obj.Name:gsub(TOY_FOLDER_SUFFIX .. "$", "")
-                
-                -- ToyNumberフォルダを探す
-                local toyNumber = obj:FindFirstChild("ToyNumber")
-                if toyNumber then
-                    local ninja = findNinjaKunaiRecursive(toyNumber)
-                    if ninja then
-                        table.insert(results, {
-                            ninja = ninja,
-                            ownerName = ownerName
-                        })
-                    end
-                end
-            end
-        end
+    local ninjaHumanoid = ninja:FindFirstChildWhichIsA("Humanoid")
+    local ninjaRoot = ninja:FindFirstChild("HumanoidRootPart") or ninja:FindFirstChild("Torso")
+    local targetChar = targetPlayer.Character
+    local targetRoot = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+    
+    if ninjaHumanoid and ninjaRoot and targetRoot and ninjaHumanoid.Health > 0 then
+        -- ターゲットの目の前（1.5メートル前）にTP
+        local targetCFrame = targetRoot.CFrame
+        local frontOffset = targetCFrame.LookVector * 2.5
+        local tpPosition = targetCFrame.Position + frontOffset + Vector3.new(0, 2, 0)
+        
+        ninjaRoot.CFrame = CFrame.new(tpPosition, targetRoot.Position)
+        
+        -- パンチアニメーション風（Humanoidのジャンプで表現）
+        ninjaHumanoid.Jump = true
+        task.wait(0.05)
+        ninjaHumanoid.Jump = false
+        
+        return true
     end
-    
-    return results
+    return false
 end
 
--- ===== テレポート処理（高速ループ） =====
-local function startTeleportLoop()
-    if teleportLoopConnection then
-        teleportLoopConnection:Disconnect()
-        teleportLoopConnection = nil
-    end
-    
-    teleportLoopConnection = game:GetService("RunService").Heartbeat:Connect(function(deltaTime)
-        if not enabled then return end
-        
-        local allNinjas = getAllNinjaKunais()
-        if #allNinjas == 0 then return end
-        
+-- ===== メインループ =====
+local function mainLoop()
+    while enabled do
+        -- 現在のプレイヤー一覧
         local players = Players:GetPlayers()
         
-        -- 各Ninjaに対して処理
-        for _, data in ipairs(allNinjas) do
-            local ninja = data.ninja
-            local ownerName = data.ownerName
+        for _, owner in ipairs(players) do
+            -- 自分のNinjaを探す
+            local myNinja = findMyNinja(owner)
             
-            -- NinjaがModelでHumanoidRootPartを持っているか確認
-            local humanoid = ninja:FindFirstChildWhichIsA("Humanoid")
-            local rootPart = ninja:FindFirstChild("HumanoidRootPart") or ninja:FindFirstChild("Torso") or ninja:FindFirstChild("UpperTorso")
-            
-            if humanoid and rootPart and humanoid.Health > 0 then
-                -- 所有者以外のプレイヤーをリストアップ
-                local targetPlayers = {}
-                for _, player in ipairs(players) do
-                    if player.Name ~= ownerName then
-                        local character = player.Character
-                        if character and character:FindFirstChild("HumanoidRootPart") then
-                            table.insert(targetPlayers, player)
-                        end
-                    end
-                end
-                
-                -- ターゲットがいる場合、全員の位置に順次テレポート
-                for _, targetPlayer in ipairs(targetPlayers) do
-                    local targetChar = targetPlayer.Character
-                    if targetChar then
-                        local targetRoot = targetChar:FindFirstChild("HumanoidRootPart")
-                        if targetRoot then
-                            -- 高速テレポート実行
-                            rootPart.CFrame = targetRoot.CFrame + TP_OFFSET
+            if myNinja then
+                -- 他のプレイヤーを探す
+                for _, target in ipairs(players) do
+                    if target ~= owner then  -- 自分以外のプレイヤー
+                        local targetChar = target.Character
+                        if targetChar and targetChar:FindFirstChild("HumanoidRootPart") then
+                            -- 目の前にTPしてパンパン
+                            local success = teleportToPlayer(myNinja, target)
+                            
+                            if success then
+                                -- エフェクト（光の効果を追加）
+                                local attachment = Instance.new("Attachment")
+                                local particle = Instance.new("ParticleEmitter")
+                                local targetPos = targetChar.HumanoidRootPart.Position
+                                
+                                attachment.Parent = myNinja:FindFirstChild("HumanoidRootPart") or myNinja
+                                particle.Parent = attachment
+                                particle.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+                                particle.Rate = 100
+                                particle.Lifetime = NumberRange.new(0.2)
+                                particle.SpreadAngle = Vector2.new(360, 360)
+                                particle.VelocityInheritance = 0
+                                
+                                task.wait(0.1)
+                                particle:Destroy()
+                                attachment:Destroy()
+                                
+                                -- ちょっと待ってから次のターゲット
+                                task.wait(0.15)
+                            end
                         end
                     end
                 end
             end
         end
-    end)
+        
+        task.wait(0.2)  -- 0.2秒ごとに全プレイヤーのNinjaをチェック
+    end
 end
 
 -- ===== UI作成 =====
-local function createUIForPlayer(player)
+local function createUI(player)
     local playerGui = player:WaitForChild("PlayerGui")
     
-    -- 既存のUIがあれば削除
-    local existingGui = playerGui:FindFirstChild("NinjaTrackerUI")
-    if existingGui then existingGui:Destroy() end
+    -- 古いUI削除
+    local oldGui = playerGui:FindFirstChild("NinjaPunchUI")
+    if oldGui then oldGui:Destroy() end
     
-    -- ScreenGui作成
+    -- 新しいUI
     local screenGui = Instance.new("ScreenGui")
-    screenGui.Name = "NinjaTrackerUI"
-    screenGui.ResetOnSpawn = false
+    screenGui.Name = "NinjaPunchUI"
     screenGui.Parent = playerGui
     
     -- メインボタン
     local button = Instance.new("TextButton")
-    button.Size = UDim2.new(0, 180, 0, 50)
-    button.Position = UDim2.new(0, 10, 0, 10)
-    button.Text = "🔍 Ninja追跡: OFF"
-    button.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+    button.Size = UDim2.new(0, 200, 0, 60)
+    button.Position = UDim2.new(0.5, -100, 0, 50)
+    button.Text = "⚡ NINJA MODE: OFF"
+    button.BackgroundColor3 = Color3.fromRGB(150, 40, 40)
     button.TextColor3 = Color3.new(1, 1, 1)
     button.Font = Enum.Font.GothamBold
     button.TextSize = 18
     button.Parent = screenGui
     
-    -- 角丸の効果（UIStrokeで装飾）
-    local uiStroke = Instance.new("UIStroke")
-    uiStroke.Thickness = 2
-    uiStroke.Color = Color3.new(1, 1, 1)
-    uiStroke.Parent = button
+    -- 見た目改善
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 15)
+    corner.Parent = button
     
-    local uiCorner = Instance.new("UICorner")
-    uiCorner.CornerRadius = UDim.new(0, 10)
-    uiCorner.Parent = button
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 2
+    stroke.Color = Color3.new(1, 1, 1)
+    stroke.Parent = button
     
-    -- 状態表示用ラベル（簡易）
-    local statusLabel = Instance.new("TextLabel")
-    statusLabel.Size = UDim2.new(0, 180, 0, 30)
-    statusLabel.Position = UDim2.new(0, 10, 0, 65)
-    statusLabel.Text = "停止中"
-    statusLabel.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-    statusLabel.TextColor3 = Color3.new(1, 1, 1)
-    statusLabel.Font = Enum.Font.Gotham
-    statusLabel.TextSize = 14
-    statusLabel.Parent = screenGui
+    -- 状態表示
+    local status = Instance.new("TextLabel")
+    status.Size = UDim2.new(0, 200, 0, 30)
+    status.Position = UDim2.new(0.5, -100, 0, 115)
+    status.Text = "🔴 停止中"
+    status.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    status.TextColor3 = Color3.new(1, 1, 1)
+    status.Font = Enum.Font.Gotham
+    status.TextSize = 14
+    status.Parent = screenGui
     
-    uiCorner = Instance.new("UICorner")
-    uiCorner.CornerRadius = UDim.new(0, 8)
-    uiCorner.Parent = statusLabel
+    local statusCorner = Instance.new("UICorner")
+    statusCorner.CornerRadius = UDim.new(0, 10)
+    statusCorner.Parent = status
     
-    -- ボタンクリック処理（RemoteEventを使わず直接サーバー状態変更）
+    -- カウンター表示（何回TPしたか）
+    local counter = Instance.new("TextLabel")
+    counter.Size = UDim2.new(0, 200, 0, 25)
+    counter.Position = UDim2.new(0.5, -100, 0, 150)
+    counter.Text = "TP回数: 0"
+    counter.BackgroundTransparency = 1
+    counter.TextColor3 = Color3.new(1, 1, 0.5)
+    counter.Font = Enum.Font.Gotham
+    counter.TextSize = 12
+    counter.Parent = screenGui
+    
+    local tpCount = 0
+    local lastNinja = nil
+    
+    -- ボタンクリック
     button.MouseButton1Click:Connect(function()
         enabled = not enabled
         
         if enabled then
-            button.Text = "🔍 Ninja追跡: ON"
-            button.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
-            statusLabel.Text = "🟢 追跡中（所有者以外に転送中）"
-            statusLabel.BackgroundColor3 = Color3.fromRGB(30, 80, 30)
-            startTeleportLoop()
+            button.Text = "⚡ NINJA MODE: ON"
+            button.BackgroundColor3 = Color3.fromRGB(50, 150, 50)
+            status.Text = "🟢 アクティブ - 他のプレイヤーを襲撃中"
+            status.BackgroundColor3 = Color3.fromRGB(30, 80, 30)
+            
+            -- 自分のNinjaを確認
+            local myNinja = findMyNinja(player)
+            if not myNinja then
+                status.Text = "⚠️ NinjaKunaiが見つかりません！"
+                status.BackgroundColor3 = Color3.fromRGB(150, 50, 0)
+            else
+                lastNinja = myNinja
+                -- メインループを開始（新しいスレッドで）
+                task.spawn(function()
+                    while enabled do
+                        local currentNinja = findMyNinja(player)
+                        if not currentNinja then
+                            status.Text = "⚠️ Ninja消失！再探索中..."
+                            status.BackgroundColor3 = Color3.fromRGB(150, 50, 0)
+                            task.wait(1)
+                        else
+                            status.Text = "🟢 アクティブ - TP中..."
+                            status.BackgroundColor3 = Color3.fromRGB(30, 80, 30)
+                            
+                            -- 他のプレイヤーを探す
+                            local targets = {}
+                            for _, p in ipairs(Players:GetPlayers()) do
+                                if p ~= player and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+                                    table.insert(targets, p)
+                                end
+                            end
+                            
+                            if #targets > 0 then
+                                for _, target in ipairs(targets) do
+                                    if teleportToPlayer(currentNinja, target) then
+                                        tpCount = tpCount + 1
+                                        counter.Text = "TP回数: " .. tpCount
+                                        
+                                        -- パンチ音（オプション）
+                                        -- game:GetService("SoundService"):PlayLocalSound()
+                                    end
+                                    task.wait(0.1)  -- 高速連続TP
+                                end
+                            end
+                            
+                            task.wait(0.3)
+                        end
+                    end
+                end)
+            end
         else
-            button.Text = "🔍 Ninja追跡: OFF"
-            button.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
-            statusLabel.Text = "🔴 停止中"
-            statusLabel.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+            button.Text = "⚡ NINJA MODE: OFF"
+            button.BackgroundColor3 = Color3.fromRGB(150, 40, 40)
+            status.Text = "🔴 停止中"
+            status.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
         end
     end)
-    
-    -- 初期状態を反映
-    if enabled then
-        button.Text = "🔍 Ninja追跡: ON"
-        button.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
-        statusLabel.Text = "🟢 追跡中（所有者以外に転送中）"
-        statusLabel.BackgroundColor3 = Color3.fromRGB(30, 80, 30)
-    end
 end
 
--- ===== プレイヤー参加時の処理 =====
-local function onPlayerAdded(player)
-    -- キャラクターが読み込まれるまで少し待つ
-    player.CharacterAdded:Connect(function(character)
-        task.wait(1)
-        createUIForPlayer(player)
+-- ===== プレイヤー参加時 =====
+Players.PlayerAdded:Connect(function(player)
+    player.CharacterAdded:Connect(function()
+        task.wait(0.5)
+        createUI(player)
     end)
     
-    -- すでにキャラクターが存在する場合
     if player.Character then
-        task.wait(1)
-        createUIForPlayer(player)
+        task.wait(0.5)
+        createUI(player)
     else
-        createUIForPlayer(player)
+        player.CharacterAdded:Wait()
+        task.wait(0.5)
+        createUI(player)
     end
-end
+end)
 
--- ===== 既存プレイヤーに適用 =====
+-- 既存プレイヤー
 for _, player in ipairs(Players:GetPlayers()) do
     task.spawn(function()
-        onPlayerAdded(player)
+        if player.Character then
+            createUI(player)
+        else
+            player.CharacterAdded:Wait()
+            createUI(player)
+        end
     end)
 end
 
--- ===== 新規プレイヤー監視 =====
-Players.PlayerAdded:Connect(onPlayerAdded)
-
--- ===== サーバー起動時にループを開始（enabled=falseなので動作しない） =====
-print("Ninja Tracker システム起動完了（初期状態: OFF）")
-print("対象フォルダ: *" .. TOY_FOLDER_SUFFIX .. " → ToyNumber → " .. TARGET_NAME)
+print("✅ NinjaKunai TPパンチシステム起動！")
+print("📌 使い方: 画面中央のボタンを押すと、自分のNinjaKunaiが他のプレイヤーの目の前にTPしてパンチします")
